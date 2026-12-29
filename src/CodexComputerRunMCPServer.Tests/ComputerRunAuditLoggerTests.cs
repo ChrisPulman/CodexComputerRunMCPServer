@@ -52,6 +52,7 @@ public class ComputerRunAuditLoggerTests
             var record = ReadSingleRecord(path);
             await Assert.That(record.GetProperty("success").GetBoolean()).IsFalse();
             await Assert.That(record.GetProperty("error").GetProperty("type").GetString()).IsEqualTo(nameof(InvalidOperationException));
+            await Assert.That(record.GetRawText()).DoesNotContain("expected failure");
         }
         finally
         {

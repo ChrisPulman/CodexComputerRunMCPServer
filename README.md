@@ -5,9 +5,19 @@
 Codex Computer Run MCP Server gives Codex and other MCP-capable agents direct control over a signed-in desktop session.
 It exposes focused tools for screenshots, mouse movement, clicks, scrolling, keyboard shortcuts, Unicode text entry, metadata-based window targeting, bounded filesystem organization, and local Git workflows, plus a bundled Codex Skill for safe desktop-use workflows.
 
-It is implemented in C# on `net10.0` using `ModelContextProtocol` `2.2.0`.
+It is implemented in C# on `net10.0` using `ModelContextProtocol` `2.5.0`.
 Package versions are calculated by MinVer from `v`-prefixed Git tags, with a `1.2` minimum major/minor version. Release builds stamp the MCP manifest with the package version.
 The package targets plain `net10.0` so it can be distributed as a .NET tool. Windows uses native Win32 APIs; Linux and macOS use best-effort command-backed adapters.
+
+## Restricted application testing
+
+AgentGrid starts a private local stdio process with `--agentgrid-testing` for each review or approved action. Publishing with `-p:ComputerRunEmbedded=true` makes this the only allowed mode and omits skill installation assets. Regular standalone launches retain their usual tools.
+
+The restricted profile registers only `testing_windows`, `testing_window_capture`, `testing_window_invoke`, `testing_tabs`, `testing_tab_capture` and `testing_tab_invoke`. It provides no shell, filesystem, Git, arbitrary script, global input or process-management tools. The client owns approval and must keep the pipe private.
+
+Windows review requires an interactive desktop and Windows PowerShell. The selected process, window and semantic button must still match at invocation. Browser review uses a dedicated Chromium debugging port and loopback HTTP(S) test pages. It rejects editable pages and frames. Only supported named buttons are eligible. Keep debug ports private and inspect pixels and text for secrets before sharing.
+
+To include the isolated browser test, set `GRID_BROWSER_SMOKE=1` and point `GRID_CHROMIUM_PATH` at a Chromium executable before testing. It creates a disposable profile and a local fixture.
 
 ## Quick Install
 
