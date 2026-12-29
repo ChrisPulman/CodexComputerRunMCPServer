@@ -30,7 +30,7 @@
     <PackageReference Include="System.Drawing.Common" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="WindowsTestingHelper.ps1" />
+    <Compile Remove="WindowsTestingHelper.cs" />
     <None Include="..\..\README.md" Pack="true" PackagePath="" Link="README.md" />
     <None Include="..\..\skills\codex-computer-run\**\*.*" Pack="true" PackagePath="skills\codex-computer-run\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" LinkBase="skills\codex-computer-run" />
   </ItemGroup>
@@ -54,5 +54,23 @@
         <CopyToPublishDirectory Condition="'$(ComputerRunEmbedded)' == 'true'">Never</CopyToPublishDirectory>
       </None>
     </ItemGroup>
+  </Target>
+  <!-- Publish the same file-based C# app used by dotnet run. No compiler or SDK runs on the end user's machine. -->
+  <PropertyGroup>
+    <_WindowRid Condition="'$(RuntimeIdentifier)' == ''">win-x64</_WindowRid>
+    <_WindowRid Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-'))">$(RuntimeIdentifier)</_WindowRid>
+    <_WindowRoot>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)$(Configuration)/window-helper', '$(MSBuildProjectDirectory)'))</_WindowRoot>
+    <_WindowDotnet Condition="'$(DotNetHostPath)' != ''">$(DotNetHostPath)</_WindowDotnet>
+    <_WindowDotnet Condition="'$(_WindowDotnet)' == ''">dotnet</_WindowDotnet>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_WindowRid)' != ''">
+    <EmbeddedResource Include="$(_WindowRoot)/$(_WindowRid)/WindowsTestingHelper.exe" LogicalName="CodexComputerRunMCPServer.WindowsTestingHelper.exe" />
+  </ItemGroup>
+  <Target Name="PublishWindowsTestingHelper" BeforeTargets="AssignTargetPaths"
+          Condition="'$(_WindowRid)' != '' and '$(DesignTimeBuild)' != 'true'"
+          Inputs="$(MSBuildProjectDirectory)/WindowsTestingHelper.cs;$(MSBuildProjectFullPath)"
+          Outputs="$(_WindowRoot)/$(_WindowRid)/WindowsTestingHelper.exe">
+    <Exec WorkingDirectory="$(MSBuildStartupDirectory)"
+          Command="&quot;$(_WindowDotnet)&quot; publish &quot;$(MSBuildProjectDirectory)/WindowsTestingHelper.cs&quot; -c Release -r $(_WindowRid) --self-contained true -o &quot;$(_WindowRoot)/$(_WindowRid)&quot; --artifacts-path &quot;$(_WindowRoot)/build&quot; -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None" />
   </Target>
 </Project>

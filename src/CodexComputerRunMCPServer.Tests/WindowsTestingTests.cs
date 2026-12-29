@@ -25,4 +25,28 @@ public class WindowsTestingTests
     {
         await Assert.That(() => WindowsTesting.Capture(1, 1, 1, new string('x', 4097))).Throws<InvalidOperationException>();
     }
+
+    [Test]
+    public async Task WindowsHelper_UsesOnlyCompiledResource()
+    {
+        var names = typeof(WindowsTesting).Assembly.GetManifestResourceNames();
+        await Assert.That(names.Any(name => name.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase))).IsFalse();
+        if (OperatingSystem.IsWindows())
+        {
+            await Assert.That(names).Contains("CodexComputerRunMCPServer.WindowsTestingHelper.exe");
+        }
+    }
+
+    [Test]
+    public async Task WindowsHelper_ListsTargetsWithoutShell()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            await Assert.That(WindowsTesting.List).Throws<PlatformNotSupportedException>();
+            return;
+        }
+
+        using var result = System.Text.Json.JsonDocument.Parse(WindowsTesting.List());
+        await Assert.That(result.RootElement.GetProperty("Targets").ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Array);
+    }
 }

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -42,13 +44,35 @@ internal static class WindowsTesting
             throw new PlatformNotSupportedException("Restricted Windows testing requires Windows.");
         try
         {
-            using var resource = typeof(WindowsTesting).Assembly.GetManifestResourceStream("CodexComputerRunMCPServer.WindowsTestingHelper.ps1")
+            return RunHelper(request);
+        }
+        catch { throw new InvalidOperationException(SafeError); }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string RunHelper(object request)
+    {
+        var directory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        using var account = WindowsIdentity.GetCurrent();
+        var owner = account.User ?? throw new InvalidOperationException(SafeError);
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        directory.Create(acl);
+        try
+        {
+            using var resource = typeof(WindowsTesting).Assembly.GetManifestResourceStream("CodexComputerRunMCPServer.WindowsTestingHelper.exe")
                 ?? throw new InvalidOperationException(SafeError);
-            using var reader = new StreamReader(resource);
-            var script = reader.ReadToEnd();
+            var executable = Path.Combine(directory.FullName, "WindowsTestingHelper.exe");
+            using (var outputFile = new FileStream(executable, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                resource.CopyTo(outputFile);
             var info = new ProcessStartInfo
             {
-                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
+                FileName = executable,
+                WorkingDirectory = directory.FullName,
+                RedirectStandardInput = true,
+                StandardInputEncoding = new UTF8Encoding(false),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -56,17 +80,18 @@ internal static class WindowsTesting
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8,
             };
-            // Only this assembly's fixed helper is executable; all caller input travels as JSON data.
-            foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script })
-                info.ArgumentList.Add(argument);
-            info.Environment["AGENTGRID_DESKTOP_REQUEST"] = JsonSerializer.Serialize(request);
+            info.Environment.Clear();
+            foreach (var key in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "SystemDrive" })
+                if (Environment.GetEnvironmentVariable(key) is { } value)
+                    info.Environment[key] = value;
+            info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = directory.FullName;
             using var process = Process.Start(info) ?? throw new InvalidOperationException(SafeError);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             try
             {
                 var output = ReadBounded(process.StandardOutput, MaximumOutput, timeout.Token);
                 var error = ReadBounded(process.StandardError, 16384, timeout.Token);
-                Task.WhenAll(output, error, process.WaitForExitAsync(timeout.Token)).GetAwaiter().GetResult();
+                Task.WhenAll(output, error, SendAsync(process, request, timeout.Token), process.WaitForExitAsync(timeout.Token)).GetAwaiter().GetResult();
                 if (process.ExitCode != 0 || error.Result.Length != 0)
                     throw new InvalidOperationException(SafeError);
                 using var document = JsonDocument.Parse(output.Result);
@@ -77,10 +102,22 @@ internal static class WindowsTesting
             finally
             {
                 if (!process.HasExited)
+                {
                     process.Kill(entireProcessTree: true);
+                    process.WaitForExit(2000);
+                }
             }
         }
-        catch { throw new InvalidOperationException(SafeError); }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task SendAsync(Process process, object request, CancellationToken token)
+    {
+        await using var writer = process.StandardInput;
+        await writer.WriteAsync(JsonSerializer.Serialize(request).AsMemory(), token).ConfigureAwait(false);
     }
 
     private static async Task<string> ReadBounded(StreamReader reader, int maximum, CancellationToken cancellationToken)
