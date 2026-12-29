@@ -22,6 +22,8 @@ public class BrowserTestingSmokeTests
         server.Start();
         var serverTask = Serve(server, cancellation.Token);
         Process? browser = null;
+        BrowserService.BrowserTab? target = null;
+        var port = 0;
         try
         {
             var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
@@ -31,8 +33,7 @@ public class BrowserTestingSmokeTests
             browser = Process.Start(start) ?? throw new InvalidOperationException("Could not start isolated Chromium.");
             var activePort = Path.Combine(profile, "DevToolsActivePort");
             await Eventually(() => File.Exists(activePort) && File.ReadAllLines(activePort).Length >= 1, cancellation.Token);
-            var port = int.Parse(File.ReadAllLines(activePort)[0], System.Globalization.CultureInfo.InvariantCulture);
-            BrowserService.BrowserTab? target = null;
+            port = int.Parse(File.ReadAllLines(activePort)[0], System.Globalization.CultureInfo.InvariantCulture);
             await Eventually(() => (target = BrowserService.GetTabs(port).FirstOrDefault(t => t.Type == "page")) is not null, cancellation.Token);
             var origin = $"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}";
             var url = origin + "/test";
@@ -67,17 +68,31 @@ public class BrowserTestingSmokeTests
             server.Stop();
             if (browser is not null)
             {
+                // Let the isolated browser flush its databases before removing its profile.
+                if (!browser.HasExited && target?.WebSocketDebuggerUrl is { } socket)
+                {
+                    try { CdpClient.Send(socket, "Browser.close", null, 3000, port); }
+                    catch (Exception error) when (error is OperationCanceledException or System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException)
+                    {
+                        // Chromium may disconnect before acknowledging Browser.close.
+                    }
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    try { await browser.WaitForExitAsync(deadline.Token); }
+                    catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+                }
                 if (!browser.HasExited) browser.Kill(entireProcessTree: true);
                 await browser.WaitForExitAsync();
                 browser.Dispose();
             }
             try { await serverTask; } catch (OperationCanceledException) { } catch (SocketException) { }
             // Only the GUID-named profile created by this test is removed.
-            for (var attempt = 0; attempt < 20; attempt++)
+            var cleanup = Stopwatch.StartNew();
+            var grace = TimeSpan.FromSeconds(20);
+            while (Directory.Exists(profile))
             {
                 try { Directory.Delete(profile, recursive: true); break; }
-                catch (IOException) when (attempt < 19) { await Task.Delay(100); }
-                catch (UnauthorizedAccessException) when (attempt < 19) { await Task.Delay(100); }
+                catch (IOException) when (cleanup.Elapsed < grace) { await Task.Delay(250); }
+                catch (UnauthorizedAccessException) when (cleanup.Elapsed < grace) { await Task.Delay(250); }
             }
         }
     }
