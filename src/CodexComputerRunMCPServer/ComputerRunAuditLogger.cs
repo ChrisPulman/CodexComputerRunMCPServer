@@ -90,7 +90,7 @@ internal static class ComputerRunAuditLogger
                 success = error is null,
                 error = error is null
                     ? null
-                    : new { type = error.GetType().Name, message = error.Message },
+                    : new { type = error.GetType().Name },
             };
             var line = JsonSerializer.Serialize(entry, JsonOptions) + Environment.NewLine;
 

@@ -30,8 +30,15 @@
     <PackageReference Include="System.Drawing.Common" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="WindowsTestingHelper.ps1" />
     <None Include="..\..\README.md" Pack="true" PackagePath="" Link="README.md" />
     <None Include="..\..\skills\codex-computer-run\**\*.*" Pack="true" PackagePath="skills\codex-computer-run\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" LinkBase="skills\codex-computer-run" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(ComputerRunEmbedded)' == 'true'">
+    <DefineConstants>$(DefineConstants);AGENTGRID_EMBEDDED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ComputerRunEmbedded)' == 'true'">
+    <None Update="..\..\skills\codex-computer-run\**\*.*" CopyToPublishDirectory="Never" />
   </ItemGroup>
   <Target Name="GenerateMcpPackageManifest" BeforeTargets="BeforeBuild;_GetPackageFiles" DependsOnTargets="MinVer">
     <PropertyGroup>
@@ -43,7 +50,9 @@
     <!-- The default encoding is UTF-8 without a BOM. NuGet reads raw UTF-8 bytes as JSON. -->
     <WriteLinesToFile File="$(_McpManifestPath)" Lines="$(_McpManifest)" Overwrite="true" />
     <ItemGroup>
-      <None Include="$(_McpManifestPath)" Pack="true" PackagePath=".mcp/server.json" Link=".mcp/server.json" CopyToOutputDirectory="PreserveNewest" />
+      <None Include="$(_McpManifestPath)" Pack="true" PackagePath=".mcp/server.json" Link=".mcp/server.json" CopyToOutputDirectory="PreserveNewest">
+        <CopyToPublishDirectory Condition="'$(ComputerRunEmbedded)' == 'true'">Never</CopyToPublishDirectory>
+      </None>
     </ItemGroup>
   </Target>
 </Project>

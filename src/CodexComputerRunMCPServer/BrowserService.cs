@@ -14,7 +14,7 @@ internal static class BrowserService
 {
     private const int DefaultTimeoutMilliseconds = 10_000;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient HttpClient = new()
+    private static readonly HttpClient HttpClient = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(10),
     };
@@ -164,13 +164,25 @@ internal static class BrowserService
         }, JsonOptions);
     }
 
-    private static IReadOnlyList<BrowserTab> GetTabs(int debugPort)
+    internal static IReadOnlyList<BrowserTab> GetTabs(int debugPort)
     {
         var endpoint = GetHttpEndpoint(debugPort, "/json/list");
         string payload;
         try
         {
-            payload = HttpClient.GetStringAsync(endpoint).GetAwaiter().GetResult();
+            using var deadline = new CancellationTokenSource(DefaultTimeoutMilliseconds);
+            using var response = HttpClient.GetAsync(endpoint, HttpCompletionOption.ResponseHeadersRead, deadline.Token).GetAwaiter().GetResult();
+            response.EnsureSuccessStatusCode();
+            using var stream = response.Content.ReadAsStream();
+            using var bounded = new MemoryStream();
+            var buffer = new byte[8192];
+            int read;
+            while ((read = stream.ReadAsync(buffer.AsMemory(), deadline.Token).AsTask().GetAwaiter().GetResult()) != 0)
+            {
+                if (bounded.Length + read > 2_000_000) throw new InvalidOperationException("Browser target list exceeds limit.");
+                bounded.Write(buffer, 0, read);
+            }
+            payload = Encoding.UTF8.GetString(bounded.ToArray());
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
@@ -192,7 +204,7 @@ internal static class BrowserService
             .ToArray();
     }
 
-    private static BrowserTab FindPage(int debugPort, string targetId)
+    internal static BrowserTab FindPage(int debugPort, string targetId)
     {
         if (string.IsNullOrWhiteSpace(targetId))
         {
@@ -430,7 +442,7 @@ internal static class BrowserService
         }
     }
 
-    private sealed record BrowserTab(
+    internal sealed record BrowserTab(
         string Id,
         string Type,
         string Title,
@@ -459,12 +471,25 @@ internal static class CdpClient
         string method,
         object? parameters,
         int timeoutMilliseconds,
-        int debugPort)
+        int debugPort,
+        Func<JsonElement, (string Method, object? Parameters)>? followup = null)
     {
         ValidateWebSocketUrl(webSocketUrl, debugPort);
         using var socket = new ClientWebSocket();
+        socket.Options.Proxy = null;
         using var cancellation = new CancellationTokenSource(timeoutMilliseconds);
-        socket.ConnectAsync(new Uri(webSocketUrl), cancellation.Token).GetAwaiter().GetResult();
+        using var transport = new HttpMessageInvoker(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false });
+        var socketUri = new Uri(webSocketUrl);
+        if (socketUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            socketUri = new UriBuilder(socketUri) { Host = "127.0.0.1" }.Uri;
+        socket.ConnectAsync(socketUri, transport, cancellation.Token).GetAwaiter().GetResult();
+
+        return SendConnected(socket, method, parameters, cancellation.Token, followup);
+    }
+
+    private static JsonElement SendConnected(ClientWebSocket socket, string method, object? parameters,
+        CancellationToken token, Func<JsonElement, (string Method, object? Parameters)>? followup = null)
+    {
 
         var messageId = Interlocked.Increment(ref nextMessageId);
         var request = JsonSerializer.SerializeToUtf8Bytes(new
@@ -473,13 +498,13 @@ internal static class CdpClient
             method,
             @params = parameters,
         });
-        socket.SendAsync(new ArraySegment<byte>(request), WebSocketMessageType.Text, true, cancellation.Token)
+        socket.SendAsync(new ArraySegment<byte>(request), WebSocketMessageType.Text, true, token)
             .GetAwaiter()
             .GetResult();
 
         while (true)
         {
-            var responseText = ReceiveText(socket, cancellation.Token);
+            var responseText = ReceiveText(socket, token);
             using var document = JsonDocument.Parse(responseText);
             var root = document.RootElement;
             if (!root.TryGetProperty("id", out var responseId)
@@ -499,6 +524,11 @@ internal static class CdpClient
                 throw new InvalidOperationException($"CDP method {method} returned no result.");
             }
 
+            if (followup is not null)
+            {
+                var next = followup(result.Clone());
+                return SendConnected(socket, next.Method, next.Parameters, token);
+            }
             return result.Clone();
         }
     }
@@ -518,6 +548,8 @@ internal static class CdpClient
                 throw new InvalidOperationException("The browser DevTools WebSocket closed before returning a response.");
             }
 
+            if (received.MessageType != WebSocketMessageType.Text || content.Length + received.Count > 16_000_000)
+                throw new InvalidOperationException("Invalid or oversized browser response.");
             content.Write(buffer, 0, received.Count);
         }
         while (!received.EndOfMessage);
@@ -525,10 +557,14 @@ internal static class CdpClient
         return Encoding.UTF8.GetString(content.ToArray());
     }
 
-    private static void ValidateWebSocketUrl(string webSocketUrl, int debugPort)
+    internal static void ValidateWebSocketUrl(string webSocketUrl, int debugPort)
     {
         if (!Uri.TryCreate(webSocketUrl, UriKind.Absolute, out var uri)
             || uri.Scheme is not ("ws" or "wss")
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Fragment)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !uri.AbsolutePath.StartsWith("/devtools/page/", StringComparison.Ordinal)
             || uri.Port != debugPort
             || !IsLoopback(uri.Host))
         {
@@ -538,5 +574,5 @@ internal static class CdpClient
 
     private static bool IsLoopback(string host)
         => string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-            || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
+            || IPAddress.TryParse(host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address);
 }

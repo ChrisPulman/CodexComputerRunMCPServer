@@ -25,6 +25,18 @@ public static class Program
     [ExcludeFromCodeCoverage]
     public static async Task<int> Main(string[] args)
     {
+        var testing = args is ["--agentgrid-testing"];
+#if AGENTGRID_EMBEDDED
+        if (!testing)
+        {
+            return 2;
+        }
+#endif
+        if (!testing && args.Any(static option => option.StartsWith("--agentgrid", StringComparison.OrdinalIgnoreCase)))
+        {
+            return 2;
+        }
+
         if (CodexSkillInstaller.IsInstallRequested(args))
         {
             var result = CodexSkillInstaller.InstallBundledSkill(
@@ -39,7 +51,10 @@ public static class Program
         {
             NativeMethods.TryEnablePerMonitorDpiAwareness();
         }
-        _ = CodexSkillInstaller.TryAutoInstall(Console.Error);
+        if (!testing)
+        {
+            _ = CodexSkillInstaller.TryAutoInstall(Console.Error);
+        }
 
         using var host = CreateHost(args);
         await host.RunAsync().ConfigureAwait(false);
@@ -57,7 +72,10 @@ public static class Program
     /// </remarks>
     public static IHost CreateHost(string[] args)
     {
-        var builder = Host.CreateApplicationBuilder(args);
+        var testing = args is ["--agentgrid-testing"];
+        var builder = testing
+            ? Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = AppContext.BaseDirectory })
+            : Host.CreateApplicationBuilder(args);
 
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole(options =>
@@ -66,7 +84,9 @@ public static class Program
             options.LogToStandardErrorThreshold = LogLevel.Trace;
         });
 
-        var lifecycleOptions = ComputerRunLifecycleOptions.FromConfiguration(builder.Configuration);
+        var lifecycleOptions = testing
+            ? ComputerRunLifecycleOptions.Default with { IdleShutdownEnabled = true, IdleTimeout = TimeSpan.FromMinutes(1) }
+            : ComputerRunLifecycleOptions.FromConfiguration(builder.Configuration);
         ComputerRunToolRuntime.ConfigureControlLease(DesktopControlLease.FromOptions(lifecycleOptions));
 
         builder.Services.AddSingleton(_ => lifecycleOptions);
@@ -75,7 +95,7 @@ public static class Program
         builder.Services
             .AddMcpServer()
             .WithStdioServerTransport()
-            .WithToolsFromAssembly();
+            .WithTools(toolTypes: [testing ? typeof(TestingTools) : typeof(ComputerRunTools)]);
 
         return builder.Build();
     }
